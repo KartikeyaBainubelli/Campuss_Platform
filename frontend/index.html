@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Campus Academic Platform</title>
+<style>
+:root{--bg:#f6f7f9;--fg:#1c2330;--card:#fff;--line:#d9dee7;--ac:#1f5eff}
+@media (prefers-color-scheme:dark){:root{--bg:#12161d;--fg:#e8ecf3;--card:#1b212b;--line:#2d3644;--ac:#6b93ff}}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:1rem;align-items:center;padding:.8rem 1.2rem;border-bottom:1px solid var(--line)}
+header h1{font-size:1.1rem;margin:0;flex:1}
+main{max-width:900px;margin:1rem auto;padding:0 1rem;display:grid;gap:1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:1rem;overflow-x:auto}
+h2{margin:.2rem 0 .8rem;font-size:1.05rem}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--line)}
+input,select,button{font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+input[type=number]{width:5rem}button{background:var(--ac);color:#fff;border:0;cursor:pointer}
+form{display:flex;flex-wrap:wrap;gap:.5rem}#msg{margin:0 auto;max-width:900px;padding:0 1rem;min-height:1.4rem}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+</style></head><body>
+<header><h1>Campus Academic Platform</h1><span id="who"></span><button id="out" hidden>Log out</button></header>
+<p id="msg" role="status"></p><main id="app"></main>
+<script>
+const $=s=>document.querySelector(s), app=$('#app'), msg=t=>$('#msg').textContent=t||'';
+const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let token=sessionStorage.getItem('t'), me=null;
+async function api(path,o={}){
+  const h={...(token?{Authorization:'Bearer '+token}:{}),...(o.json?{'Content-Type':'application/json'}:{})};
+  const r=await fetch(path,{method:o.method,headers:h,body:o.json?JSON.stringify(o.json):o.body});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'Check the values you entered');
+  return d;
+}
+const table=(head,rows)=>`<table><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const run=async f=>{try{msg('');await f()}catch(x){msg(x.message)}};
+
+function authView(){
+  $('#who').textContent='';$('#out').hidden=true;
+  app.innerHTML=`<section class="card"><h2>Log in</h2><form id="login">
+  <input name="username" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button>Log in</button></form></section>
+  <section class="card"><h2>Create a student account</h2><form id="reg">
+  <input name="name" placeholder="Full name" required><input name="email" placeholder="Email" required>
+  <input name="password" type="password" placeholder="Password (6+ characters)" required><button>Create account</button></form></section>`;
+  $('#login').onsubmit=e=>{e.preventDefault();run(async()=>{const d=await api('/auth/login',{method:'POST',body:new URLSearchParams(new FormData(e.target))});token=d.access_token;sessionStorage.setItem('t',token);home()})};
+  $('#reg').onsubmit=e=>{e.preventDefault();run(async()=>{await api('/auth/register',{method:'POST',json:Object.fromEntries(new FormData(e.target))});msg('Account created. Log in to continue.')})};
+}
+async function home(){
+  try{me=await api('/me')}catch{token=null;sessionStorage.clear();return authView()}
+  $('#who').textContent=`${me.name} (${me.role})`;$('#out').hidden=false;
+  run(()=>({student:studentView,faculty:facultyView,admin:adminView}[me.role]()));
+}
+async function studentView(){
+  const [cs,tr]=await Promise.all([api('/courses'),api('/me/transcript')]);
+  app.innerHTML=`<section class="card"><h2>Courses</h2>${table(['Code','Title','Credits','Seats',''],cs.map(c=>[esc(c.code),esc(c.title),c.credits,`${c.enrolled}/${c.capacity}`,`<button data-enroll="${c.id}">Enroll</button>`]))}</section>
+  <section class="card"><h2>My results. SGPA: ${tr.sgpa}</h2>${table(['Course','Attendance','Total /100','Grade point'],tr.courses.map(c=>[esc(c.code+' '+c.title),c.attendance_pct==null?'No data':c.attendance_pct+'%',c.total??'Pending',c.grade_point??'Pending']))}</section>`;
+  app.onclick=e=>{const id=e.target.dataset.enroll;if(id)run(async()=>{await api(`/courses/${id}/enroll`,{method:'POST'});msg('Enrolled');studentView()})};
+}
+async function facultyView(){
+  const cs=(await api('/courses')).filter(c=>c.faculty_id===me.id);
+  app.innerHTML=`<section class="card"><h2>My courses</h2>${cs.length?table(['Code','Title','Students',''],cs.map(c=>[esc(c.code),esc(c.title),c.enrolled,`<button data-open="${c.id}">Manage</button>`])):'No courses are assigned to you yet.'}</section><div id="manage"></div>`;
+  app.onclick=e=>{if(e.target.dataset.open)run(()=>manage(e.target.dataset.open))};
+}
+async function manage(cid){
+  const st=await api(`/courses/${cid}/students`);
+  $('#manage').innerHTML=`<section class="card"><h2>Attendance and marks</h2><label>Date <input type="date" id="day" value="${new Date().toISOString().slice(0,10)}"></label>
+  ${table(['Student','Present','Internal /30','Midterm /20','Final /50',''],st.map(s=>[esc(s.name),`<input type="checkbox" class="pr" data-s="${s.student_id}" checked>`,...['internal','midterm','final'].map(k=>`<input type="number" step="0.5" min="0" data-s="${s.student_id}" data-k="${k}" value="${s[k]??''}">`),`<button data-save="${s.student_id}">Save marks</button>`]))}
+  <p><button id="att">Save attendance</button></p></section>`;
+  $('#manage').onclick=e=>{
+    if(e.target.id==='att')run(async()=>{const records=[...document.querySelectorAll('.pr')].map(i=>({student_id:+i.dataset.s,present:i.checked}));const d=await api(`/courses/${cid}/attendance`,{method:'POST',json:{day:$('#day').value,records}});msg(d.detail)});
+    const sid=e.target.dataset.save;if(!sid)return;
+    run(async()=>{const v={};document.querySelectorAll(`input[data-s="${sid}"][data-k]`).forEach(i=>v[i.dataset.k]=+i.value);const d=await api(`/courses/${cid}/marks/${sid}`,{method:'PUT',json:v});msg(`Saved. Total ${d.total}, grade point ${d.grade_point}`)});
+  };
+}
+async function adminView(){
+  const [an,cs]=await Promise.all([api('/analytics/courses'),api('/courses')]);
+  app.innerHTML=`<section class="card"><h2>Add a user</h2><form id="uf"><input name="name" placeholder="Name" required><input name="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required>
+  <select name="role"><option>faculty</option><option>student</option><option>admin</option></select><button>Add user</button></form></section>
+  <section class="card"><h2>Add a course</h2><form id="cf"><input name="code" placeholder="Code" required><input name="title" placeholder="Title" required><input name="credits" type="number" placeholder="Credits" required><input name="capacity" type="number" placeholder="Seats" required><input name="faculty_id" type="number" placeholder="Faculty user ID"><button>Add course</button></form></section>
+  <section class="card"><h2>Course analytics</h2>${table(['Course','Enrolled','Average total'],an.map(a=>[esc(a.code+' '+a.title),a.enrolled,a.avg_total??'No marks yet']))}</section>`;
+  $('#uf').onsubmit=e=>{e.preventDefault();run(async()=>{const d=Object.fromEntries(new FormData(e.target));const u=await api('/admin/users',{method:'POST',json:d});msg(`Created ${u.role} with ID ${u.id}`)})};
+  $('#cf').onsubmit=e=>{e.preventDefault();run(async()=>{const d=Object.fromEntries(new FormData(e.target));d.credits=+d.credits;d.capacity=+d.capacity;d.faculty_id=d.faculty_id?+d.faculty_id:null;await api('/courses',{method:'POST',json:d});msg('Course added');adminView()})};
+}
+$('#out').onclick=()=>{token=null;sessionStorage.clear();authView()};
+token?home():authView();
+</script></body></html>
